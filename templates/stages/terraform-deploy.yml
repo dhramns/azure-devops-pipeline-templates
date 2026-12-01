@@ -1,0 +1,82 @@
+# Full plan -> approve -> apply flow across any number of environments.
+#
+# environments:
+#   - name: dev                       # short name, used in stage names
+#     serviceConnection: sc-azure-dev # ARM service connection (workload identity federation)
+#     adoEnvironment: infra-dev       # Azure DevOps Environment (approvals live here)
+#     backendConfig: env/dev.backend.hcl
+#     varFile: env/dev.tfvars
+#   - name: prod
+#     dependsOn: dev                  # optional: promote only after dev succeeds
+#     ...
+parameters:
+  - name: environments
+    type: object
+  - name: workingDirectory
+    type: string
+    default: $(Build.SourcesDirectory)
+  - name: terraformVersion
+    type: string
+    default: '1.9.8'
+  - name: runSecurityScan
+    type: boolean
+    default: true
+  - name: securitySoftFail
+    type: boolean
+    default: false
+
+stages:
+  - ${{ if parameters.runSecurityScan }}:
+      - stage: security_scan
+        displayName: Security scan
+        jobs:
+          - template: ../jobs/security-scan.yml
+            parameters:
+              workingDirectory: ${{ parameters.workingDirectory }}
+              softFail: ${{ parameters.securitySoftFail }}
+
+  - ${{ each env in parameters.environments }}:
+      - stage: plan_${{ env.name }}
+        displayName: Plan ${{ env.name }}
+        ${{ if env.dependsOn }}:
+          dependsOn:
+            - plan_${{ env.dependsOn }}
+            - apply_${{ env.dependsOn }}
+          condition: >-
+            and(
+              eq(dependencies.plan_${{ env.dependsOn }}.result, 'Succeeded'),
+              in(dependencies.apply_${{ env.dependsOn }}.result, 'Succeeded', 'Skipped')
+            )
+        ${{ elseif parameters.runSecurityScan }}:
+          dependsOn: security_scan
+        ${{ else }}:
+          dependsOn: []
+        jobs:
+          - template: ../jobs/terraform-plan.yml
+            parameters:
+              environment: ${{ env.name }}
+              serviceConnection: ${{ env.serviceConnection }}
+              workingDirectory: ${{ parameters.workingDirectory }}
+              backendConfig: ${{ env.backendConfig }}
+              varFile: ${{ env.varFile }}
+              terraformVersion: ${{ parameters.terraformVersion }}
+
+      # Only apply when the plan found changes, and never from a PR build.
+      - stage: apply_${{ env.name }}
+        displayName: Apply ${{ env.name }}
+        dependsOn: plan_${{ env.name }}
+        condition: >-
+          and(
+            succeeded(),
+            ne(variables['Build.Reason'], 'PullRequest'),
+            eq(dependencies.plan_${{ env.name }}.outputs['plan.terraform_plan.HAS_CHANGES'], 'true')
+          )
+        jobs:
+          - template: ../jobs/terraform-apply.yml
+            parameters:
+              environment: ${{ env.name }}
+              adoEnvironment: ${{ env.adoEnvironment }}
+              serviceConnection: ${{ env.serviceConnection }}
+              workingDirectory: ${{ parameters.workingDirectory }}
+              backendConfig: ${{ env.backendConfig }}
+              terraformVersion: ${{ parameters.terraformVersion }}

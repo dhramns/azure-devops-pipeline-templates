@@ -1,0 +1,75 @@
+parameters:
+  - name: environment
+    type: string
+  - name: serviceConnection
+    type: string
+  - name: workingDirectory
+    type: string
+  - name: backendConfig
+    type: string
+  - name: varFile
+    type: string
+  - name: terraformVersion
+    type: string
+    default: '1.9.8'
+  - name: vmImage
+    type: string
+    default: ubuntu-latest
+
+jobs:
+  - job: plan
+    displayName: Terraform plan (${{ parameters.environment }})
+    pool:
+      vmImage: ${{ parameters.vmImage }}
+    steps:
+      - checkout: self
+        fetchDepth: 1
+
+      - template: ../steps/install-terraform.yml
+        parameters:
+          terraformVersion: ${{ parameters.terraformVersion }}
+
+      - template: ../steps/terraform-cli.yml
+        parameters:
+          name: terraform_plan
+          displayName: fmt / init / validate / plan
+          serviceConnection: ${{ parameters.serviceConnection }}
+          workingDirectory: ${{ parameters.workingDirectory }}
+          script: |
+            terraform fmt -check -recursive
+            terraform init -backend-config="${{ parameters.backendConfig }}"
+            terraform validate
+
+            set +e
+            terraform plan -lock-timeout=5m -var-file="${{ parameters.varFile }}" -out=tfplan -detailed-exitcode
+            code=$?
+            set -e
+
+            if [ "$code" -eq 1 ]; then
+              echo "##vso[task.logissue type=error]terraform plan failed"
+              exit 1
+            fi
+
+            if [ "$code" -eq 2 ]; then
+              echo "##vso[task.setvariable variable=HAS_CHANGES;isOutput=true]true"
+            else
+              echo "##vso[task.setvariable variable=HAS_CHANGES;isOutput=true]false"
+            fi
+
+            # Readable plan summary on the pipeline run page
+            {
+              echo "## Terraform plan: ${{ parameters.environment }}"
+              echo '```'
+              terraform show -no-color tfplan | tail -n 200
+              echo '```'
+            } > "$(Agent.TempDirectory)/plan-summary.md"
+            echo "##vso[task.uploadsummary]$(Agent.TempDirectory)/plan-summary.md"
+
+            mkdir -p "$(Build.ArtifactStagingDirectory)/tfplan"
+            cp tfplan .terraform.lock.hcl "$(Build.ArtifactStagingDirectory)/tfplan/"
+
+      - task: PublishPipelineArtifact@1
+        displayName: Publish plan
+        inputs:
+          targetPath: $(Build.ArtifactStagingDirectory)/tfplan
+          artifact: tfplan-${{ parameters.environment }}

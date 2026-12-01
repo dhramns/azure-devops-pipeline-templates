@@ -1,0 +1,50 @@
+# Deployment job so the Azure DevOps Environment can enforce approvals,
+# business-hours checks and exclusive locks before anything is applied.
+parameters:
+  - name: environment
+    type: string
+  - name: adoEnvironment
+    type: string
+  - name: serviceConnection
+    type: string
+  - name: workingDirectory
+    type: string
+  - name: backendConfig
+    type: string
+  - name: terraformVersion
+    type: string
+    default: '1.9.8'
+  - name: vmImage
+    type: string
+    default: ubuntu-latest
+
+jobs:
+  - deployment: apply
+    displayName: Terraform apply (${{ parameters.environment }})
+    environment: ${{ parameters.adoEnvironment }}
+    pool:
+      vmImage: ${{ parameters.vmImage }}
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+            - checkout: self
+              fetchDepth: 1
+
+            - download: current
+              artifact: tfplan-${{ parameters.environment }}
+
+            - template: ../steps/install-terraform.yml
+              parameters:
+                terraformVersion: ${{ parameters.terraformVersion }}
+
+            - template: ../steps/terraform-cli.yml
+              parameters:
+                displayName: init / apply saved plan
+                serviceConnection: ${{ parameters.serviceConnection }}
+                workingDirectory: ${{ parameters.workingDirectory }}
+                script: |
+                  cp "$(Pipeline.Workspace)/tfplan-${{ parameters.environment }}/tfplan" .
+                  cp "$(Pipeline.Workspace)/tfplan-${{ parameters.environment }}/.terraform.lock.hcl" .
+                  terraform init -backend-config="${{ parameters.backendConfig }}"
+                  terraform apply -lock-timeout=5m tfplan

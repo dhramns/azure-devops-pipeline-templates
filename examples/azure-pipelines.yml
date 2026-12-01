@@ -1,0 +1,49 @@
+# Example consumer pipeline. Lives in the *infrastructure* repo, not here.
+trigger:
+  branches:
+    include: [main]
+  paths:
+    include: [infra/*]
+
+pr:
+  branches:
+    include: [main]
+  paths:
+    include: [infra/*]
+
+resources:
+  repositories:
+    - repository: templates
+      type: github
+      name: dhramns/azure-devops-pipeline-templates
+      endpoint: github-connection # GitHub service connection in Azure DevOps
+      ref: refs/tags/v1.0.0        # pin a release; bump deliberately
+
+variables:
+  - name: workingDirectory
+    value: $(Build.SourcesDirectory)/infra
+
+stages:
+  - template: templates/stages/terraform-deploy.yml@templates
+    parameters:
+      workingDirectory: $(workingDirectory)
+      environments:
+        - name: dev
+          serviceConnection: sc-azure-dev
+          adoEnvironment: infra-dev
+          backendConfig: env/dev.backend.hcl
+          varFile: env/dev.tfvars
+
+        - name: test
+          dependsOn: dev
+          serviceConnection: sc-azure-test
+          adoEnvironment: infra-test
+          backendConfig: env/test.backend.hcl
+          varFile: env/test.tfvars
+
+        - name: prod
+          dependsOn: test
+          serviceConnection: sc-azure-prod
+          adoEnvironment: infra-prod # add approvals + business-hours check here
+          backendConfig: env/prod.backend.hcl
+          varFile: env/prod.tfvars

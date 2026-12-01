@@ -1,0 +1,49 @@
+# IaC misconfiguration scan (Checkov) and secret scan (Gitleaks).
+# Results are published to the pipeline's Tests tab.
+parameters:
+  - name: workingDirectory
+    type: string
+  - name: softFail
+    type: boolean
+    default: false
+  - name: vmImage
+    type: string
+    default: ubuntu-latest
+
+jobs:
+  - job: security_scan
+    displayName: IaC and secret scanning
+    pool:
+      vmImage: ${{ parameters.vmImage }}
+    steps:
+      - checkout: self
+        fetchDepth: 1
+
+      - task: UsePythonVersion@0
+        inputs:
+          versionSpec: '3.12'
+
+      - bash: |
+          set -euo pipefail
+          pip install --quiet checkov
+          checkov -d "${{ parameters.workingDirectory }}" \
+            --framework terraform \
+            --output cli --output junitxml \
+            --output-file-path console,"$(Agent.TempDirectory)/checkov-junit.xml" \
+            ${{ iif(parameters.softFail, '--soft-fail', '') }}
+        displayName: Checkov
+
+      - task: PublishTestResults@2
+        displayName: Publish Checkov results
+        condition: succeededOrFailed()
+        inputs:
+          testResultsFormat: JUnit
+          testResultsFiles: $(Agent.TempDirectory)/checkov-junit.xml
+          testRunTitle: Checkov IaC scan
+          failTaskOnFailedTests: false
+
+      - bash: |
+          set -euo pipefail
+          docker run --rm -v "$(Build.SourcesDirectory):/repo" ghcr.io/gitleaks/gitleaks:latest \
+            detect --source=/repo --no-git --redact --verbose
+        displayName: Gitleaks secret scan

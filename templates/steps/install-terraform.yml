@@ -1,0 +1,19 @@
+# Installs a pinned Terraform version without relying on marketplace extensions.
+parameters:
+  - name: terraformVersion
+    type: string
+    default: '1.9.8'
+
+steps:
+  - bash: |
+      set -euo pipefail
+      TF_DIR="$(Agent.ToolsDirectory)/terraform/${{ parameters.terraformVersion }}"
+      if [ ! -x "$TF_DIR/terraform" ]; then
+        mkdir -p "$TF_DIR"
+        curl -sSLo /tmp/terraform.zip \
+          "https://releases.hashicorp.com/terraform/${{ parameters.terraformVersion }}/terraform_${{ parameters.terraformVersion }}_linux_amd64.zip"
+        unzip -oq /tmp/terraform.zip -d "$TF_DIR"
+      fi
+      echo "##vso[task.prependpath]$TF_DIR"
+      "$TF_DIR/terraform" version
+    displayName: Install Terraform ${{ parameters.terraformVersion }}
